@@ -1,0 +1,63 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function staffDoc() { return get(/databases/$(database)/documents/users/$(request.auth.uid)); }
+    function isStaff() { return signedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid)); }
+    function isOwner() { return isStaff() && staffDoc().data.role == 'owner'; }
+
+    // Public website content: anyone can read PUBLISHED items; staff can read/write everything.
+    match /services/{id}     { allow read: if resource.data.published == true || isStaff(); allow write: if isStaff(); }
+    match /projects/{id}     { allow read: if resource.data.published == true || isStaff(); allow write: if isStaff(); }
+    match /skillGroups/{id}  { allow read: if resource.data.published == true || isStaff(); allow write: if isStaff(); }
+    match /testimonials/{id} { allow read: if resource.data.published == true || isStaff(); allow write: if isStaff(); }
+    match /posts/{id}        { allow read: if resource.data.published == true || isStaff(); allow write: if isStaff(); }
+    match /settings/{id}     { allow read: if true; allow write: if isStaff(); }
+
+    // Contact form: anyone may create a well-formed inquiry; only staff can read/update. Only owners delete.
+    match /inquiries/{id} {
+      allow create: if request.resource.data.keys().hasOnly(['name','email','service','message','status','notes','createdAt'])
+                    && request.resource.data.name is string && request.resource.data.name.size() > 0 && request.resource.data.name.size() <= 120
+                    && request.resource.data.email is string && request.resource.data.email.size() > 3 && request.resource.data.email.size() <= 160
+                    && request.resource.data.message is string && request.resource.data.message.size() > 0 && request.resource.data.message.size() <= 4000
+                    && request.resource.data['service'] is string && request.resource.data['service'].size() <= 120
+                    && request.resource.data.status == 'new';
+      allow read, update: if isStaff();
+      allow delete: if isOwner();
+    }
+
+    // Team: the configured owner may bootstrap once; owners manage the team after that.
+    match /users/{uid} {
+      allow read: if signedIn() && (request.auth.uid == uid || isOwner());
+      allow create: if (signedIn()
+                    && request.auth.uid == uid
+                    && uid == 'xKZbIE2eadaqp6VfkRjBSHBe75g2'
+                    && request.resource.data.keys().hasOnly(['email','name','role','createdAt','updatedAt'])
+                    && request.resource.data.role == 'owner')
+                    || (isOwner()
+                    && request.resource.data.keys().hasOnly(['email','name','role','createdAt','updatedAt'])
+                    && request.resource.data.role in ['owner', 'editor']);
+      allow update, delete: if isOwner();
+    }
+
+    // Audit log: staff append entries about themselves; only owners read.
+    match /activity/{id} {
+      allow create: if isStaff() && request.resource.data.uid == request.auth.uid;
+      allow read: if isOwner();
+      allow update, delete: if false;
+    }
+
+    // Anonymous analytics: visitors may only increase a counter by exactly 1.
+    match /stats/{day} {
+      allow read: if isStaff();
+      allow create: if request.resource.data.keys().hasOnly(['views']) && request.resource.data.views == 1;
+      allow update: if request.resource.data.keys().hasOnly(['views']) && request.resource.data.views == resource.data.views + 1;
+    }
+    match /clicks/{id} {
+      allow read: if isStaff();
+      allow create: if request.resource.data.keys().hasOnly(['count']) && request.resource.data.count == 1;
+      allow update: if request.resource.data.keys().hasOnly(['count']) && request.resource.data.count == resource.data.count + 1;
+    }
+  }
+}
